@@ -17,3 +17,12 @@ Thumbs.db
 .DS_Store
 .vscode/
 .idea/
+
+# Local backups and patient data (never commit)
+*.bak
+*.csv
+*.doc
+*.docx
+*.pdf
+config.local.json
+config-v6.json

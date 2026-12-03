@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$ConfigPath = (Join-Path $PSScriptRoot "config.json"),
     [switch]$ApplyRename
@@ -345,6 +345,62 @@ function Get-WordApplication {
     return $script:WordApp
 }
 
+function Read-DocxText {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    Add-Type -AssemblyName System.IO.Compression
+    $stream = $null
+    $archive = $null
+    $partStream = $null
+    $xmlReader = $null
+    try {
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        $archive = New-Object System.IO.Compression.ZipArchive -ArgumentList $stream, ([System.IO.Compression.ZipArchiveMode]::Read), $true
+        $entry = $archive.GetEntry('word/document.xml')
+        if ($null -eq $entry) { throw 'DOCX: отсутствует word/document.xml' }
+        if ($entry.Length -gt 67108864) { throw 'DOCX: XML превышает ограничение 64 МБ' }
+        $partStream = $entry.Open()
+        $settings = New-Object System.Xml.XmlReaderSettings
+        $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+        $settings.XmlResolver = $null
+        $settings.MaxCharactersInDocument = 67108864
+        $xmlReader = [System.Xml.XmlReader]::Create($partStream, $settings)
+        $xml = New-Object System.Xml.XmlDocument
+        $xml.XmlResolver = $null
+        $xml.PreserveWhitespace = $true
+        $xml.Load($xmlReader)
+        $nsUri = $xml.DocumentElement.NamespaceURI
+        if ($nsUri -notin @('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main')) {
+            throw 'DOCX: неизвестный формат WordprocessingML'
+        }
+        $ns = New-Object System.Xml.XmlNamespaceManager -ArgumentList $xml.NameTable
+        $ns.AddNamespace('w', $nsUri)
+        $result = New-Object System.Text.StringBuilder
+        foreach ($paragraph in $xml.SelectNodes('/w:document/w:body//w:p[not(ancestor::w:del or ancestor::w:moveFrom)]', $ns)) {
+            foreach ($node in $paragraph.SelectNodes('.//w:t[not(ancestor::w:del or ancestor::w:moveFrom)] | .//w:tab | .//w:br | .//w:cr', $ns)) {
+                # Avoid duplicating text in nested paragraphs (e.g. text boxes).
+                $owner = $node.ParentNode
+                while ($null -ne $owner -and -not ($owner.LocalName -eq 'p' -and $owner.NamespaceURI -eq $nsUri)) {
+                    $owner = $owner.ParentNode
+                }
+                if (-not [object]::ReferenceEquals($owner, $paragraph)) { continue }
+                if ($node.LocalName -eq 't') { [void]$result.Append($node.InnerText) }
+                else { [void]$result.Append(' ') }
+            }
+            [void]$result.AppendLine()
+        }
+        $text = $result.ToString()
+        if ([string]::IsNullOrWhiteSpace($text)) { throw 'DOCX: в основном документе отсутствует текст' }
+        return $text
+    }
+    finally {
+        if ($null -ne $xmlReader) { $xmlReader.Dispose() }
+        if ($null -ne $partStream) { $partStream.Dispose() }
+        if ($null -ne $archive) { $archive.Dispose() }
+        if ($null -ne $stream) { $stream.Dispose() }
+    }
+}
+
 function Read-DocumentText {
     param([string]$Path)
 
@@ -384,7 +440,11 @@ function Read-DocumentText {
         }
     }
 
-    if ($extension -in @(".doc", ".docx")) {
+    if ($extension -eq ".docx") {
+        return (Read-DocxText -Path $Path)
+    }
+
+    if ($extension -eq ".doc") {
         $word = Get-WordApplication
         $doc = $null
 
@@ -997,7 +1057,8 @@ if ($null -eq $shareCfg) { throw "В config.json отсутствует разд
 $sqlServer   = [string](Get-Prop $sqlCfg "Server" "")
 $sqlDatabase = [string](Get-Prop $sqlCfg "Database" "")
 $sqlUser     = [string](Get-Prop $sqlCfg "User" "")
-$sqlPassword = [string](Get-Prop $sqlCfg "Password" "")$sqlEncrypt  = [bool](Get-Prop $sqlCfg "Encrypt" $false)
+$sqlPassword = [string](Get-Prop $sqlCfg "Password" "")
+$sqlEncrypt  = [bool](Get-Prop $sqlCfg "Encrypt" $false)
 $sqlTrust    = [bool](Get-Prop $sqlCfg "TrustServerCertificate" $true)
 
 $shareRoot = [string](Get-Prop $shareCfg "Root" "")
@@ -1065,7 +1126,7 @@ try {
         "Encrypt=$sqlEncrypt;" +
         "TrustServerCertificate=$sqlTrust;" +
         "Connect Timeout=15;" +
-        "Application Name=MKAB File Renamer;"
+        "Application Name=MKAB File Renamer v6.6;"
 
     $script:Connection = New-Object System.Data.SqlClient.SqlConnection($connectionString)
     $script:Connection.Open()
